@@ -26,10 +26,12 @@ import statistics
 from datetime import date, datetime, timedelta
 from typing import Optional
 
+
 def _resource(rel):
     """Resolve caminho de recurso — dev ou bundle PyInstaller."""
     base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
     return os.path.join(base, rel)
+
 
 try:
     from pynput import mouse, keyboard
@@ -69,6 +71,7 @@ COR_FOCO     = "#0A84FF"
 COR_EXTENSAO = "#FF9F0A"
 COR_DESCANSO = "#30D158"
 COR_PAUSADO  = "#636366"
+
 
 class Estado(enum.Enum):
     FOCO     = "foco"
@@ -306,7 +309,7 @@ class TimerEngine:
 
         # Callbacks (atribuídos pela PomodoroApp)
         self.on_tick = None            # (estado, seg_restantes, seg_extra)
-        self.on_inicio_extensao = None # ()
+        self.on_inicio_extensao = None  # ()
         self.on_notificar_descanso = None  # (seg_extra)
         self.on_fim_descanso = None    # ()
 
