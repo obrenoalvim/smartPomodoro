@@ -586,10 +586,10 @@ class NotificationWindow(tk.Toplevel):
         self._desenhar_mini_anel(self._total)
 
         self._btn_iniciar = tk.Button(body, text="Começar descanso",
-                  font=("Segoe UI", 10, "bold"),
-                  bg=COR_DESCANSO, fg="white", relief="flat", bd=0,
-                  activebackground="#28b84e", activeforeground="white",
-                  command=self._iniciar)
+                                      font=("Segoe UI", 10, "bold"),
+                                      bg=COR_DESCANSO, fg="white", relief="flat", bd=0,
+                                      activebackground="#28b84e", activeforeground="white",
+                                      command=self._iniciar)
         self._btn_iniciar.pack(fill="x", ipady=7, pady=(10, 5))
 
         tk.Button(body, text="Pular",
