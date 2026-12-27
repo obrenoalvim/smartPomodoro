@@ -1,13 +1,5 @@
 # TODO Improvements
 
-### Add pomodoro_windows.py to CI lint job
-- **Category:** Refactor
-- **What:** `.github/workflows/ci.yml` only runs `flake8` against `pomodoro_linux.py`. `pomodoro_windows.py` (the file most users on the primary platform actually run) has no automated check at all — the recent `int | None` Python 3.8/3.9 incompatibility bug would not have been caught even with lint running, but a basic `py_compile`/flake8 step would catch syntax-level regressions.
-- **Where:** `.github/workflows/ci.yml`
-- **Why:** Left out of this pass — editing CI counts as restructuring, which was out of scope for this change.
-- **Risk:** Low — additive CI step.
-- **Effort:** Low
-
 ### No automated tests for TimerEngine / SessionStore logic
 - **Category:** Test
 - **What:** The state-machine logic in `TimerEngine` (focus → extension → rest transitions, pause/resume) and the pure calculation logic in `SessionStore.get_stats()` (streak counting, 7-day bucketing, calibration suggestion) are the most bug-prone parts of the app and have zero test coverage. They're logic-only (no real mouse/keyboard/tray I/O) and could be unit tested with stdlib `unittest` + an in-memory SQLite DB without adding a dependency.

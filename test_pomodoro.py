@@ -1,7 +1,9 @@
 import importlib
+import json
 import os
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from datetime import datetime, timedelta
@@ -106,6 +108,126 @@ class FlowTest(unittest.TestCase):
             app.resetar()
             self.assertFalse(window.winfo_exists())
             app.sair()
+
+
+class ClockTest(unittest.TestCase):
+    def test_counts_elapsed_time_and_ignores_jumps_over_5_seconds(self):
+        for mod in MODULES:
+            with self.subTest(mod.__name__):
+                self.assertAlmostEqual(mod._segundos_decorridos(100.0, 100.4), 0.4)
+                self.assertEqual(mod._segundos_decorridos(100.0, 105.0), 5.0)
+                self.assertEqual(mod._segundos_decorridos(100.0, 3700.0), 1)
+
+
+class Sensor:
+    def __init__(self, leitura):
+        self.leitura = leitura
+        self.chamadas = 0
+
+    @property
+    def segundos_inativo(self):
+        self.chamadas += 1
+        return self.leitura(self.chamadas)
+
+
+def make_engine(mod, sensor, limite=2):
+    config = mod.ConfigManager()
+    for key, value in {"foco_minutos": 0.02, "inatividade_segundos": limite, "som_ativado": False}.items():
+        config.set(key, value)
+    return mod.TimerEngine(config, sensor)
+
+
+class EngineTest(unittest.TestCase):
+    def test_extension_gives_back_the_idle_time(self):
+        for mod in MODULES:
+            for limite in (2, 1.5):
+                with self.subTest(mod.__name__, limite=limite):
+                    done = threading.Event()
+                    entregue = []
+                    engine = make_engine(mod, Sensor(lambda n: 0 if n < 6 else 5), limite)
+
+                    def ao_notificar(seg_extra):
+                        entregue.append((seg_extra, engine.leitura[3]))
+                        done.set()
+
+                    engine.on_notificar_descanso = ao_notificar
+                    engine.iniciar_foco()
+                    self.assertTrue(done.wait(15))
+                    engine._parar_thread()
+                    seg_extra, extra = entregue[0]
+                    self.assertGreater(extra, 2)
+                    self.assertIsInstance(seg_extra, int)
+                    self.assertEqual(seg_extra, int(extra - limite))
+
+    def test_pause_when_focus_ends_stays_paused(self):
+        for mod in MODULES:
+            with self.subTest(mod.__name__):
+                extensao = threading.Event()
+
+                def leitura(n):
+                    if n == 1:
+                        engine.pausar()
+                    return 0
+
+                engine = make_engine(mod, Sensor(leitura))
+                engine.on_inicio_extensao = extensao.set
+                engine.iniciar_foco()
+                self.assertTrue(extensao.wait(15))
+                self.assertEqual(engine.estado, mod.Estado.PAUSADO)
+                self.assertEqual(engine.leitura[1], mod.Estado.EXTENSAO)
+                engine._parar_thread()
+
+
+def add_session(store, configurado, foco, extensao=0):
+    sid = store.record_start(configurado)
+    store.record_end(sid, foco, extensao)
+
+
+class SuggestionTest(unittest.TestCase):
+    def test_suggestion_uses_last_10_sessions_with_same_setting_from_3_on(self):
+        for mod in MODULES:
+            with self.subTest(mod.__name__):
+                store = mod.SessionStore(os.path.join(_tmp.name, mod.__name__, "sugestao.db"))
+                for _ in range(20):
+                    add_session(store, 25, 25)
+                add_session(store, 50, 40)
+                add_session(store, 50, 40)
+                self.assertIsNone(store.get_stats()["suggestion_mins"])
+                self.assertAlmostEqual(store.get_stats()["avg_real_focus"], 580 / 22)
+                add_session(store, 50, 40)
+                self.assertEqual(store.get_stats()["suggestion_mins"], 40)
+                for _ in range(10):
+                    add_session(store, 50, 50)
+                self.assertIsNone(store.get_stats()["suggestion_mins"])
+
+
+class ConfigFileTest(unittest.TestCase):
+    def test_bad_value_resets_only_its_key(self):
+        for mod in MODULES:
+            with self.subTest(mod.__name__):
+                path = os.path.join(_tmp.name, mod.__name__, "ruim", "config.json")
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump({"foco_minutos": "abc", "descanso_base_minutos": 0, "fator_bonus": 0.5,
+                               "inatividade_segundos": [1], "som_ativado": "sim"}, f)
+                with mock.patch.object(mod, "CONFIG_PATH", path):
+                    config = mod.ConfigManager()
+                self.assertEqual(config.get("foco_minutos"), mod.CONFIG_DEFAULT["foco_minutos"])
+                self.assertEqual(config.get("descanso_base_minutos"), mod.CONFIG_DEFAULT["descanso_base_minutos"])
+                self.assertEqual(config.get("inatividade_segundos"), mod.CONFIG_DEFAULT["inatividade_segundos"])
+                self.assertEqual(config.get("som_ativado"), mod.CONFIG_DEFAULT["som_ativado"])
+                self.assertEqual(config.get("fator_bonus"), 0.5)
+
+    def test_save_writes_a_temporary_file_and_replaces_the_config(self):
+        for mod in MODULES:
+            with self.subTest(mod.__name__):
+                path = os.path.join(_tmp.name, mod.__name__, "salvo", "config.json")
+                with mock.patch.object(mod, "CONFIG_PATH", path), \
+                        mock.patch.object(mod.os, "replace", wraps=os.replace) as troca:
+                    mod.ConfigManager().set("foco_minutos", 40)
+                troca.assert_called_once_with(path + ".tmp", path)
+                with open(path, encoding="utf-8") as f:
+                    self.assertEqual(json.load(f)["foco_minutos"], 40)
 
 
 if __name__ == "__main__":

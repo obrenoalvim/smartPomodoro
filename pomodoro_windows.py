@@ -78,6 +78,21 @@ class Estado(enum.Enum):
     PAUSADO  = "pausado"
 
 
+def _numero_aceito(chave, valor):
+    return valor >= 0 and (valor > 0 or chave == "fator_bonus")
+
+
+def _valor_valido(chave, valor):
+    if chave == "som_ativado":
+        return isinstance(valor, bool)
+    return isinstance(valor, (int, float)) and not isinstance(valor, bool) and _numero_aceito(chave, valor)
+
+
+def _segundos_decorridos(anterior, agora):
+    salto = agora - anterior
+    return salto if salto <= 5 else 1
+
+
 # ─── ConfigManager ────────────────────────────────────────────────────────────
 class ConfigManager:
     """Carrega e salva configurações em JSON no diretório do usuário."""
@@ -91,15 +106,21 @@ class ConfigManager:
             if os.path.exists(CONFIG_PATH):
                 with open(CONFIG_PATH, "r", encoding="utf-8") as f:
                     dados = json.load(f)
-                self._cfg.update(dados)
+                for chave, valor in dados.items():
+                    if _valor_valido(chave, valor):
+                        self._cfg[chave] = valor
         except Exception:
             pass  # usa padrão se arquivo corrompido
 
     def salvar(self):
         try:
             os.makedirs(os.path.dirname(CONFIG_PATH), exist_ok=True)
-            with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+            tmp = CONFIG_PATH + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(self._cfg, f, indent=2, ensure_ascii=False)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, CONFIG_PATH)
         except Exception:
             pass
 
@@ -207,9 +228,12 @@ class SessionStore:
 
         # calibration suggestion: nearest 5 min, only if diverges >2 min
         last_configured = rows[-1][0]
+        recentes = [r[1] + r[2] for r in rows if r[0] == last_configured][-10:]
         suggestion = None
-        if abs(avg_real - last_configured) > 2:
-            suggestion = max(1, round(avg_real / 5) * 5)
+        if len(recentes) >= 3:
+            avg_recente = statistics.mean(recentes)
+            if abs(avg_recente - last_configured) > 2:
+                suggestion = max(1, round(avg_recente / 5) * 5)
 
         return {
             "avg_real_focus": avg_real,
@@ -299,6 +323,8 @@ class TimerEngine:
         self._total = 0
         self._segundos_extra = 0
         self._lock = threading.Lock()
+        self._marca = time.monotonic()
+        self._resto = 0.0
 
         # Callbacks (atribuídos pela PomodoroApp)
         self.on_tick = None            # (estado, seg_restantes, seg_extra)
@@ -323,6 +349,18 @@ class TimerEngine:
             return self._estado, self._estado_anterior, self._segundos_restantes, self._segundos_extra
 
     # ── Controle ──────────────────────────────────────────────────────────────
+    def _avancar(self):
+        agora = time.monotonic()
+        if self._estado != Estado.PAUSADO:
+            self._resto += _segundos_decorridos(self._marca, agora)
+            inteiros = int(self._resto)
+            self._resto -= inteiros
+            if self._estado == Estado.EXTENSAO:
+                self._segundos_extra += inteiros
+            else:
+                self._segundos_restantes = max(0, self._segundos_restantes - inteiros)
+        self._marca = agora
+
     def iniciar_foco(self):
         self._parar_thread()
         with self._lock:
@@ -330,6 +368,8 @@ class TimerEngine:
             self._segundos_restantes = int(self._cfg.get("foco_minutos") * 60)
             self._total = self._segundos_restantes
             self._segundos_extra = 0
+            self._marca = time.monotonic()
+            self._resto = 0.0
         self._stop_evt = threading.Event()
         self._pause_evt.set()
         self._thread = threading.Thread(target=self._loop, daemon=True)
@@ -338,6 +378,7 @@ class TimerEngine:
     def pausar(self):
         with self._lock:
             if self._estado in (Estado.FOCO, Estado.EXTENSAO, Estado.DESCANSO):
+                self._avancar()
                 self._estado_anterior = self._estado
                 self._pause_evt.clear()
                 self._estado = Estado.PAUSADO
@@ -345,6 +386,7 @@ class TimerEngine:
     def retomar(self):
         with self._lock:
             if self._estado == Estado.PAUSADO:
+                self._avancar()
                 self._estado = self._estado_anterior
         self._pause_evt.set()
 
@@ -354,6 +396,8 @@ class TimerEngine:
             self._estado = Estado.FOCO
             self._segundos_restantes = int(self._cfg.get("foco_minutos") * 60)
             self._segundos_extra = 0
+            self._marca = time.monotonic()
+            self._resto = 0.0
 
     def iniciar_descanso(self, segundos_extra):
         self._parar_thread()
@@ -364,6 +408,8 @@ class TimerEngine:
             self._segundos_restantes = base + bonus
             self._total = base + bonus
             self._segundos_extra = 0
+            self._marca = time.monotonic()
+            self._resto = 0.0
         self._stop_evt = threading.Event()
         self._pause_evt.set()
         self._thread = threading.Thread(target=self._loop_descanso, daemon=True)
@@ -388,7 +434,7 @@ class TimerEngine:
             with self._lock:
                 if self._segundos_restantes <= 0:
                     break
-                self._segundos_restantes -= 1
+                self._avancar()
                 snap_estado = self._estado
                 snap_rest   = self._segundos_restantes
                 snap_extra  = self._segundos_extra
@@ -409,7 +455,10 @@ class TimerEngine:
 
         # Usuário ativo → EXTENSAO silenciosa
         with self._lock:
-            self._estado = Estado.EXTENSAO
+            if self._estado == Estado.PAUSADO:
+                self._estado_anterior = Estado.EXTENSAO
+            else:
+                self._estado = Estado.EXTENSAO
         if self.on_inicio_extensao:
             self.on_inicio_extensao()
 
@@ -418,7 +467,7 @@ class TimerEngine:
             if stop.is_set():
                 break
             with self._lock:
-                self._segundos_extra += 1
+                self._avancar()
                 snap_estado = self._estado
                 snap_rest   = self._segundos_restantes
                 snap_extra  = self._segundos_extra
@@ -429,7 +478,7 @@ class TimerEngine:
             if inativo >= inatividade_limite:
                 # Usuário parou — notificar
                 with self._lock:
-                    seg_extra = self._segundos_extra
+                    seg_extra = int(max(0, self._segundos_extra - inatividade_limite))
                 if self.on_notificar_descanso:
                     self.on_notificar_descanso(seg_extra)
                 return
@@ -446,7 +495,7 @@ class TimerEngine:
             with self._lock:
                 if self._segundos_restantes <= 0:
                     break
-                self._segundos_restantes -= 1
+                self._avancar()
                 snap_estado = self._estado
                 snap_rest   = self._segundos_restantes
                 snap_extra  = self._segundos_extra
@@ -1032,7 +1081,7 @@ class PomodoroApp(tk.Tk):
     def _ler_numero(chave, texto):
         texto = texto.strip().replace(",", ".")
         val = float(texto) if "." in texto else int(texto)
-        if val < 0 or (val == 0 and chave != "fator_bonus"):
+        if not _numero_aceito(chave, val):
             raise ValueError(chave)
         return val
 

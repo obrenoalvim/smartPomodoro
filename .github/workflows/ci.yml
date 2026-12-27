@@ -17,3 +17,4 @@ jobs:
       - run: pip install flake8
       - run: pip install -r requirements_linux.txt
       - run: flake8 pomodoro_linux.py --max-line-length=120 --ignore=E127,E221,E241,E272,E501,W503
+      - run: python -m py_compile pomodoro_windows.py
