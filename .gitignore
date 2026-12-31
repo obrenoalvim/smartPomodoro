@@ -38,3 +38,4 @@ pomodoro.ico
 # Project-specific
 .superpowers/
 *.log
+TODO*.md
