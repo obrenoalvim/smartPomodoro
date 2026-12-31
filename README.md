@@ -17,6 +17,8 @@ It detects real mouse and keyboard activity and only notifies you to take a brea
 
 [How it works](#how-it-works) · [Installation](#installation) · [Usage](#usage) · [Configuration](#configuration) · [FAQ](#faq)
 
+<img src=".github/social-preview.png" alt="smartPomodoro: A Pomodoro that knows when you are working." width="860">
+
 </div>
 
 ---

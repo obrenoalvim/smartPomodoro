@@ -17,6 +17,8 @@ Ele detecta atividade real de mouse e teclado e só te interrompe para o descans
 
 [Como funciona](#como-funciona) · [Instalação](#instalação) · [Uso](#uso) · [Configurações](#configurações) · [Perguntas frequentes](#perguntas-frequentes)
 
+<img src=".github/social-preview.png" alt="smartPomodoro: A Pomodoro that knows when you are working." width="860">
+
 </div>
 
 ---
