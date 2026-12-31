@@ -60,7 +60,6 @@ CONFIG_DEFAULT = {
     "fator_bonus": 0.25,
     "inatividade_segundos": 8,
     "som_ativado": True,
-    "minimizar_para_tray": True,
 }
 COR_BG       = "#1C1C1E"
 COR_SURFACE  = "#2C2C2E"
@@ -79,6 +78,21 @@ class Estado(enum.Enum):
     PAUSADO  = "pausado"
 
 
+def _numero_aceito(chave, valor):
+    return valor >= 0 and (valor > 0 or chave == "fator_bonus")
+
+
+def _valor_valido(chave, valor):
+    if chave == "som_ativado":
+        return isinstance(valor, bool)
+    return isinstance(valor, (int, float)) and not isinstance(valor, bool) and _numero_aceito(chave, valor)
+
+
+def _segundos_decorridos(anterior, agora):
+    salto = agora - anterior
+    return salto if salto <= 5 else 1
+
+
 # ─── ConfigManager ────────────────────────────────────────────────────────────
 class ConfigManager:
     """Carrega e salva configurações em JSON no diretório do usuário."""
@@ -92,15 +106,21 @@ class ConfigManager:
             if os.path.exists(CONFIG_PATH):
                 with open(CONFIG_PATH, "r", encoding="utf-8") as f:
                     dados = json.load(f)
-                self._cfg.update(dados)
+                for chave, valor in dados.items():
+                    if _valor_valido(chave, valor):
+                        self._cfg[chave] = valor
         except Exception:
             pass  # usa padrão se arquivo corrompido
 
     def salvar(self):
         try:
             os.makedirs(os.path.dirname(CONFIG_PATH), exist_ok=True)
-            with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+            tmp = CONFIG_PATH + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(self._cfg, f, indent=2, ensure_ascii=False)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, CONFIG_PATH)
         except Exception:
             pass
 
@@ -186,10 +206,12 @@ class SessionStore:
         today_str      = date.today().isoformat()
         sessions_today = sum(1 for r in rows if r[3].startswith(today_str))
 
-        # consecutive-day streak ending today
+        # consecutive-day streak ending today, or yesterday while today is still empty
         dates  = sorted(set(r[3][:10] for r in rows))
         streak = 0
         check  = date.today()
+        if check.isoformat() not in dates:
+            check -= timedelta(days=1)
         for _ in range(len(dates) + 1):
             if check.isoformat() in dates:
                 streak += 1
@@ -206,9 +228,12 @@ class SessionStore:
 
         # calibration suggestion: nearest 5 min, only if diverges >2 min
         last_configured = rows[-1][0]
+        recentes = [r[1] + r[2] for r in rows if r[0] == last_configured][-10:]
         suggestion = None
-        if abs(avg_real - last_configured) > 2:
-            suggestion = max(1, round(avg_real / 5) * 5)
+        if len(recentes) >= 3:
+            avg_recente = statistics.mean(recentes)
+            if abs(avg_recente - last_configured) > 2:
+                suggestion = max(1, round(avg_recente / 5) * 5)
 
         return {
             "avg_real_focus": avg_real,
@@ -295,8 +320,11 @@ class TimerEngine:
         self._pause_evt.set()  # começa não-pausado
 
         self._segundos_restantes = 0
+        self._total = 0
         self._segundos_extra = 0
         self._lock = threading.Lock()
+        self._marca = time.monotonic()
+        self._resto = 0.0
 
         # Callbacks (atribuídos pela PomodoroApp)
         self.on_tick = None            # (estado, seg_restantes, seg_extra)
@@ -310,14 +338,39 @@ class TimerEngine:
         with self._lock:
             return self._estado
 
+    @property
+    def total(self):
+        with self._lock:
+            return self._total
+
+    @property
+    def leitura(self):
+        with self._lock:
+            return self._estado, self._estado_anterior, self._segundos_restantes, self._segundos_extra
+
     # ── Controle ──────────────────────────────────────────────────────────────
+    def _avancar(self):
+        agora = time.monotonic()
+        if self._estado != Estado.PAUSADO:
+            self._resto += _segundos_decorridos(self._marca, agora)
+            inteiros = int(self._resto)
+            self._resto -= inteiros
+            if self._estado == Estado.EXTENSAO:
+                self._segundos_extra += inteiros
+            else:
+                self._segundos_restantes = max(0, self._segundos_restantes - inteiros)
+        self._marca = agora
+
     def iniciar_foco(self):
         self._parar_thread()
         with self._lock:
             self._estado = Estado.FOCO
             self._segundos_restantes = int(self._cfg.get("foco_minutos") * 60)
+            self._total = self._segundos_restantes
             self._segundos_extra = 0
-        self._stop_evt.clear()
+            self._marca = time.monotonic()
+            self._resto = 0.0
+        self._stop_evt = threading.Event()
         self._pause_evt.set()
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
@@ -325,6 +378,7 @@ class TimerEngine:
     def pausar(self):
         with self._lock:
             if self._estado in (Estado.FOCO, Estado.EXTENSAO, Estado.DESCANSO):
+                self._avancar()
                 self._estado_anterior = self._estado
                 self._pause_evt.clear()
                 self._estado = Estado.PAUSADO
@@ -332,6 +386,7 @@ class TimerEngine:
     def retomar(self):
         with self._lock:
             if self._estado == Estado.PAUSADO:
+                self._avancar()
                 self._estado = self._estado_anterior
         self._pause_evt.set()
 
@@ -341,6 +396,8 @@ class TimerEngine:
             self._estado = Estado.FOCO
             self._segundos_restantes = int(self._cfg.get("foco_minutos") * 60)
             self._segundos_extra = 0
+            self._marca = time.monotonic()
+            self._resto = 0.0
 
     def iniciar_descanso(self, segundos_extra):
         self._parar_thread()
@@ -349,8 +406,11 @@ class TimerEngine:
         with self._lock:
             self._estado = Estado.DESCANSO
             self._segundos_restantes = base + bonus
+            self._total = base + bonus
             self._segundos_extra = 0
-        self._stop_evt.clear()
+            self._marca = time.monotonic()
+            self._resto = 0.0
+        self._stop_evt = threading.Event()
         self._pause_evt.set()
         self._thread = threading.Thread(target=self._loop_descanso, daemon=True)
         self._thread.start()
@@ -363,25 +423,26 @@ class TimerEngine:
 
     # ── Loop principal (FOCO → EXTENSAO) ──────────────────────────────────────
     def _loop(self):
+        stop = self._stop_evt
         inatividade_limite = self._cfg.get("inatividade_segundos")
 
         # Fase FOCO: contagem regressiva
-        while not self._stop_evt.is_set():
+        while not stop.is_set():
             self._pause_evt.wait()
-            if self._stop_evt.is_set():
+            if stop.is_set():
                 break
             with self._lock:
                 if self._segundos_restantes <= 0:
                     break
-                self._segundos_restantes -= 1
+                self._avancar()
                 snap_estado = self._estado
                 snap_rest   = self._segundos_restantes
                 snap_extra  = self._segundos_extra
             if self.on_tick:
                 self.on_tick(snap_estado, snap_rest, snap_extra)
-            self._stop_evt.wait(1)
+            stop.wait(1)
 
-        if self._stop_evt.is_set():
+        if stop.is_set():
             return
 
         # Timer zerou — verificar atividade
@@ -394,16 +455,19 @@ class TimerEngine:
 
         # Usuário ativo → EXTENSAO silenciosa
         with self._lock:
-            self._estado = Estado.EXTENSAO
+            if self._estado == Estado.PAUSADO:
+                self._estado_anterior = Estado.EXTENSAO
+            else:
+                self._estado = Estado.EXTENSAO
         if self.on_inicio_extensao:
             self.on_inicio_extensao()
 
-        while not self._stop_evt.is_set():
+        while not stop.is_set():
             self._pause_evt.wait()
-            if self._stop_evt.is_set():
+            if stop.is_set():
                 break
             with self._lock:
-                self._segundos_extra += 1
+                self._avancar()
                 snap_estado = self._estado
                 snap_rest   = self._segundos_restantes
                 snap_extra  = self._segundos_extra
@@ -414,31 +478,32 @@ class TimerEngine:
             if inativo >= inatividade_limite:
                 # Usuário parou — notificar
                 with self._lock:
-                    seg_extra = self._segundos_extra
+                    seg_extra = int(max(0, self._segundos_extra - inatividade_limite))
                 if self.on_notificar_descanso:
                     self.on_notificar_descanso(seg_extra)
                 return
 
-            self._stop_evt.wait(1)
+            stop.wait(1)
 
     # ── Loop descanso ─────────────────────────────────────────────────────────
     def _loop_descanso(self):
-        while not self._stop_evt.is_set():
+        stop = self._stop_evt
+        while not stop.is_set():
             self._pause_evt.wait()
-            if self._stop_evt.is_set():
+            if stop.is_set():
                 break
             with self._lock:
                 if self._segundos_restantes <= 0:
                     break
-                self._segundos_restantes -= 1
+                self._avancar()
                 snap_estado = self._estado
                 snap_rest   = self._segundos_restantes
                 snap_extra  = self._segundos_extra
             if self.on_tick:
                 self.on_tick(snap_estado, snap_rest, snap_extra)
-            self._stop_evt.wait(1)
+            stop.wait(1)
 
-        if self._stop_evt.is_set():
+        if stop.is_set():
             return
         if self.on_fim_descanso:
             self.on_fim_descanso()
@@ -452,6 +517,7 @@ class TrayManager:
         self._app = app_ref  # referência à PomodoroApp
         self._tray = None
         self._thread = None
+        self._cor = COR_FOCO
 
     def _criar_imagem(self, cor, tamanho=64):
         img  = Image.new("RGBA", (tamanho, tamanho), (0, 0, 0, 0))
@@ -461,7 +527,8 @@ class TrayManager:
 
     def _criar_menu(self):
         return pystray.Menu(
-            pystray.MenuItem("Mostrar / Ocultar", lambda: self._app.after(0, self._app.toggle_janela)),
+            pystray.MenuItem("Mostrar / Ocultar", lambda: self._app.after(0, self._app.toggle_janela),
+                             default=True),
             pystray.MenuItem("Pausar / Retomar",  lambda: self._app.after(0, self._app.toggle_pausa)),
             pystray.MenuItem("Resetar",            lambda: self._app.after(0, self._app.resetar)),
             pystray.Menu.SEPARATOR,
@@ -474,7 +541,6 @@ class TrayManager:
         img = self._criar_imagem(COR_FOCO)
         menu = self._criar_menu()
         self._tray = pystray.Icon(APP_NAME, img, APP_NAME, menu)
-        self._tray.on_double_click = lambda _icon, _btn: self._app.after(0, self._app.toggle_janela)
 
         self._thread = threading.Thread(target=self._tray.run, daemon=True)
         self._thread.start()
@@ -490,7 +556,9 @@ class TrayManager:
         }
         cor = cores.get(estado, COR_PAUSADO)
         try:
-            self._tray.icon  = self._criar_imagem(cor)
+            if cor != self._cor:
+                self._tray.icon = self._criar_imagem(cor)
+                self._cor = cor
             self._tray.title = f"{APP_NAME} - {texto_tooltip}"
         except Exception:
             pass
@@ -520,7 +588,6 @@ class NotificationWindow(tk.Toplevel):
         bonus_seg   = int(segundos_extra * config.get("fator_bonus"))
         base_seg    = int(config.get("descanso_base_minutos") * 60)
         self._total = base_seg + bonus_seg
-        self._restante = self._total
         self._rodando  = False
         self._seg_extra = segundos_extra
 
@@ -536,7 +603,6 @@ class NotificationWindow(tk.Toplevel):
     def _construir_ui(self, seg_extra, bonus_seg, base_seg):
         self.title("Pomodoro")
         self.configure(bg=COR_BG)
-        self.geometry("280x340")
 
         # Titlebar
         bar = tk.Frame(self, bg=COR_SURFACE, height=36)
@@ -568,11 +634,12 @@ class NotificationWindow(tk.Toplevel):
         self._canvas.pack()
         self._desenhar_mini_anel(self._total)
 
-        tk.Button(body, text="Começar descanso",
-                  font=("Segoe UI", 10, "bold"),
-                  bg=COR_DESCANSO, fg="white", relief="flat", bd=0,
-                  activebackground="#28b84e", activeforeground="white",
-                  command=self._iniciar).pack(fill="x", ipady=7, pady=(10, 5))
+        self._btn_iniciar = tk.Button(body, text="Começar descanso",
+                                      font=("Segoe UI", 10, "bold"),
+                                      bg=COR_DESCANSO, fg="white", relief="flat", bd=0,
+                                      activebackground="#28b84e", activeforeground="white",
+                                      command=self._iniciar)
+        self._btn_iniciar.pack(fill="x", ipady=7, pady=(10, 5))
 
         tk.Button(body, text="Pular",
                   font=("Segoe UI", 9),
@@ -610,38 +677,29 @@ class NotificationWindow(tk.Toplevel):
 
     def _centralizar(self):
         self.update_idletasks()
-        w, h = self.winfo_width(), self.winfo_height()
+        w, h = 280, self.winfo_reqheight()
         sw = self.winfo_screenwidth()
         sh = self.winfo_screenheight()
         x = (sw - w) // 2
         y = (sh - h) // 2
-        self.geometry(f"+{x}+{y}")
+        self.geometry(f"{w}x{h}+{x}+{y}")
 
     def _iniciar(self):
         if not self._rodando:
             self._rodando = True
-            self._tick()
+            self._btn_iniciar.config(state="disabled")
             self._on_iniciar_descanso(self._seg_extra)
 
-    def _tick(self):
-        if not self._rodando or not self.winfo_exists():
-            return
-        if self._restante > 0:
-            self._restante -= 1
-            self._desenhar_mini_anel(self._restante)
-            self.after(1000, self._tick)
-        else:
-            self._concluir()
+    def atualizar(self, restante):
+        self._desenhar_mini_anel(restante)
 
-    def _concluir(self):
-        self._rodando = False
+    def concluir(self):
         self._desenhar_mini_anel(0)
         messagebox.showinfo("Pomodoro", "Pronto para focar novamente! 🍅",
                             parent=self)
         self.destroy()
 
     def _pular(self):
-        self._rodando = False
         self._on_pular()
         self.destroy()
 
@@ -657,7 +715,6 @@ class PomodoroApp(tk.Tk):
         self._engine  = TimerEngine(self._cfg, self._monitor)
         self._tray    = TrayManager(self)
         self._notif_win = None
-        self._seg_extra_snapshot = 0
         self._store = SessionStore()
         self._session_id: Optional[int] = None
         self._stats_visivel = False
@@ -674,11 +731,11 @@ class PomodoroApp(tk.Tk):
         self._atualizar_ui_loop()
 
         if not PYNPUT_OK:
-            messagebox.showwarning(
+            self.after(0, lambda: messagebox.showwarning(
                 APP_NAME,
                 "pynput não instalado. Detecção de atividade desabilitada.\n"
                 "pip install pynput"
-            )
+            ))
 
     # ── Janela ────────────────────────────────────────────────────────────────
     def _configurar_janela(self):
@@ -1015,11 +1072,18 @@ class PomodoroApp(tk.Tk):
 
     def _salvar_campo(self, chave):
         try:
-            raw = self._vars_cfg[chave].get()
-            val = float(raw) if "." in raw else int(raw)
-            self._cfg.set(chave, val)
+            self._cfg.set(chave, self._ler_numero(chave, self._vars_cfg[chave].get()))
         except ValueError:
-            self._vars_cfg[chave].set(str(self._cfg.get(chave)))
+            pass
+        self._vars_cfg[chave].set(str(self._cfg.get(chave)))
+
+    @staticmethod
+    def _ler_numero(chave, texto):
+        texto = texto.strip().replace(",", ".")
+        val = float(texto) if "." in texto else int(texto)
+        if not _numero_aceito(chave, val):
+            raise ValueError(chave)
+        return val
 
     # ── Engine callbacks ──────────────────────────────────────────────────────
     def _ligar_engine(self):
@@ -1050,19 +1114,14 @@ class PomodoroApp(tk.Tk):
         }
         chip = labels.get(estado, "")
 
-        if estado in (Estado.FOCO, Estado.PAUSADO):
-            total = int(self._cfg.get("foco_minutos") * 60)
-            pct = (seg_rest / total) if total else 0
-            self._desenhar_anel(estado, pct, self._fmt(seg_rest), chip)
-        elif estado == Estado.EXTENSAO:
+        if estado == Estado.EXTENSAO:
             self._desenhar_anel(estado, seg_extra, self._fmt(seg_extra), chip)
-        elif estado == Estado.DESCANSO:
-            total = int(
-                self._cfg.get("descanso_base_minutos") * 60
-                + int(self._seg_extra_snapshot * self._cfg.get("fator_bonus"))
-            )
+        else:
+            total = self._engine.total
             pct = (seg_rest / total) if total else 0
             self._desenhar_anel(estado, pct, self._fmt(seg_rest), chip)
+        if estado == Estado.DESCANSO and self._notif_win and self._notif_win.winfo_exists():
+            self._notif_win.atualizar(seg_rest)
 
         tooltip = f"{chip}: {self._fmt(seg_extra if estado == Estado.EXTENSAO else seg_rest)}"
         self._tray.atualizar(estado, tooltip)
@@ -1074,13 +1133,13 @@ class PomodoroApp(tk.Tk):
         if self._session_id is not None:
             self._store.record_end(
                 self._session_id,
-                self._cfg.get("foco_minutos"),
+                self._engine.total / 60,
                 seg_extra / 60,
             )
             self._session_id = None
             if self._stats_visivel:
                 self._atualizar_stats()
-        self._seg_extra_snapshot = seg_extra
+        self._btn_pausar.config(text="Pausar")
         self._tocar_som()
         if self._notif_win and self._notif_win.winfo_exists():
             return
@@ -1093,12 +1152,14 @@ class PomodoroApp(tk.Tk):
         )
 
     def _iniciar_descanso_engine(self, seg_extra):
-        self._seg_extra_snapshot = seg_extra
         self._engine.iniciar_descanso(seg_extra)
 
     def _fim_descanso(self):
         self._tocar_som()
+        win, self._notif_win = self._notif_win, None
         self.resetar()
+        if win and win.winfo_exists():
+            win.concluir()
 
     # ── Controles públicos ────────────────────────────────────────────────────
     def toggle_pausa(self):
@@ -1106,11 +1167,18 @@ class PomodoroApp(tk.Tk):
         if estado == Estado.PAUSADO:
             self._engine.retomar()
             self._btn_pausar.config(text="Pausar")
+            estado, _, seg_rest, seg_extra = self._engine.leitura
+            self._aplicar_tick(estado, seg_rest, seg_extra)
         elif estado in (Estado.FOCO, Estado.EXTENSAO, Estado.DESCANSO):
             self._engine.pausar()
             self._btn_pausar.config(text="Retomar")
+            _, anterior, seg_rest, seg_extra = self._engine.leitura
+            self._aplicar_tick(Estado.PAUSADO, seg_extra if anterior == Estado.EXTENSAO else seg_rest, 0)
 
     def resetar(self):
+        if self._notif_win and self._notif_win.winfo_exists():
+            self._notif_win.destroy()
+        self._notif_win = None
         if self._session_id is not None:
             self._store.record_abandon(self._session_id)
             self._session_id = None

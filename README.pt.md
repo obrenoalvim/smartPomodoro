@@ -58,8 +58,9 @@ python3 pomodoro_linux.py
 
 ## Uso
 
-- O app inicia minimizado na bandeja do sistema
-- Clique no ícone da bandeja para abrir
+- O app abre a janela e um ícone na bandeja do sistema
+- Clique no ícone da bandeja para mostrar ou esconder a janela
+- Fechar a janela encerra o app
 - Clique em **⚙** para abrir/fechar as configurações
 - O ícone da bandeja muda de cor conforme o estado:
   - 🔵 Foco
@@ -76,7 +77,6 @@ python3 pomodoro_linux.py
 | `inatividade_segundos` | `8` | Segundos sem input para disparar o descanso |
 | `fator_bonus` | `0.25` | Multiplicador do tempo extra no descanso |
 | `som_ativado` | `true` | Ativar/desativar o som de notificação |
-| `minimizar_para_tray` | `true` | Fechar a janela minimiza para a bandeja |
 
 **Configurações salvas em:**
 - Windows: `%APPDATA%\PomodoroInteligente\config.json`

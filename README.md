@@ -58,8 +58,9 @@ python3 pomodoro_linux.py
 
 ## Usage
 
-- The app starts minimized in the system tray
-- Click the tray icon to open it
+- The app opens its window and a system tray icon
+- Click the tray icon to show or hide the window
+- Closing the window quits the app
 - Click **⚙** to toggle settings
 - The tray icon changes color by state:
   - 🔵 Focus
@@ -76,7 +77,6 @@ python3 pomodoro_linux.py
 | `inatividade_segundos` | `8` | Seconds without input to trigger the break |
 | `fator_bonus` | `0.25` | Break bonus multiplier for extra time |
 | `som_ativado` | `true` | Enable/disable the notification sound |
-| `minimizar_para_tray` | `true` | Close button minimizes to the tray |
 
 **Config is saved at:**
 - Windows: `%APPDATA%\PomodoroInteligente\config.json`
