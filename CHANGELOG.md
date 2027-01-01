@@ -21,6 +21,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Pausing at the exact moment the focus time ends keeps the timer paused.
 - The time suggestion uses only the last 10 sessions with the same setting, and needs at least 3 of them.
 - An invalid value in the config file resets only that setting. Saving writes through a temporary file, so a power cut does not erase the settings.
+- The focus suggestion compares with the current setting and shows the average of the sessions it is based on.
+- The weekly chart fits the stats panel, so today's bar is no longer cut off.
 
 ### Removed
 

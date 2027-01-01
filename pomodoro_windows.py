@@ -179,7 +179,7 @@ class SessionStore:
                 (session_id,),
             )
 
-    def get_stats(self) -> dict:
+    def get_stats(self, foco_atual=None) -> dict:
         empty = {
             "avg_real_focus": 0.0,
             "avg_extension":  0.0,
@@ -188,6 +188,7 @@ class SessionStore:
             "streak_days":    0,
             "last_7_days":    [],
             "suggestion_mins": None,
+            "suggestion_avg": None,
         }
         with self._conn() as conn:
             rows = conn.execute(
@@ -228,12 +229,16 @@ class SessionStore:
 
         # calibration suggestion: nearest 5 min, only if diverges >2 min
         last_configured = rows[-1][0]
+        atual = last_configured if foco_atual is None else foco_atual
         recentes = [r[1] + r[2] for r in rows if r[0] == last_configured][-10:]
         suggestion = None
+        suggestion_avg = None
         if len(recentes) >= 3:
             avg_recente = statistics.mean(recentes)
-            if abs(avg_recente - last_configured) > 2:
-                suggestion = max(1, round(avg_recente / 5) * 5)
+            sugerido = max(1, round(avg_recente / 5) * 5)
+            if abs(avg_recente - atual) > 2 and sugerido != atual:
+                suggestion = sugerido
+                suggestion_avg = avg_recente
 
         return {
             "avg_real_focus": avg_real,
@@ -243,6 +248,7 @@ class SessionStore:
             "streak_days":    streak,
             "last_7_days":    last_7,
             "suggestion_mins": suggestion,
+            "suggestion_avg": suggestion_avg,
         }
 
 
@@ -964,7 +970,7 @@ class PomodoroApp(tk.Tk):
         self._lbl_streak    = _row("Streak")
 
         self._canvas_chart = tk.Canvas(
-            self._frame_stats, width=276, height=50,
+            self._frame_stats, width=250, height=50,
             bg=COR_SURFACE, highlightthickness=0,
         )
         self._canvas_chart.pack(padx=10, pady=(6, 2))
@@ -1008,7 +1014,7 @@ class PomodoroApp(tk.Tk):
             return
         max_count = max(count for _, count in last_7_days) or 1
         bar_w   = 28
-        gap     = (276 - 7 * bar_w) // 8
+        gap     = (250 - 7 * bar_w) // 8
         chart_h = 36
 
         for i, (day_label, count) in enumerate(last_7_days):
@@ -1022,7 +1028,7 @@ class PomodoroApp(tk.Tk):
                           text=day_label, font=("Segoe UI", 6), fill=COR_FG2)
 
     def _atualizar_stats(self):
-        stats = self._store.get_stats()
+        stats = self._store.get_stats(self._cfg.get("foco_minutos"))
 
         if stats["total_sessions"] > 0:
             self._lbl_avg_focus.config(text=f"{stats['avg_real_focus']:.0f} min")
@@ -1043,7 +1049,7 @@ class PomodoroApp(tk.Tk):
 
         sug = stats["suggestion_mins"]
         if sug is not None:
-            avg = stats["avg_real_focus"]
+            avg = stats["suggestion_avg"]
             self._lbl_suggestion.config(
                 text=f"💡 Seu foco real é ~{avg:.0f}min. Considere ajustar para {sug}min."
             )

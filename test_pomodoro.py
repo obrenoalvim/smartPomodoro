@@ -110,6 +110,31 @@ class FlowTest(unittest.TestCase):
             app.sair()
 
 
+class ChartTest(unittest.TestCase):
+    def test_seven_bars_fit_the_canvas(self):
+        for mod in MODULES:
+            with self.subTest(mod.__name__):
+                with mock.patch.object(mod.ActivityMonitor, "iniciar"), \
+                        mock.patch.object(mod.TrayManager, "iniciar"), \
+                        mock.patch.object(mod.TimerEngine, "iniciar_foco"), \
+                        mock.patch.object(mod, "messagebox"):
+                    try:
+                        app = mod.PomodoroApp()
+                    except mod.tk.TclError as error:
+                        self.skipTest(str(error))
+                    app.withdraw()
+                    app._desenhar_barras([(f"{day:02d}", day) for day in range(1, 8)])
+                    chart = app._canvas_chart
+                    bars = [chart.coords(item) for item in chart.find_all() if chart.type(item) == "rectangle"]
+                    width = int(chart["width"])
+                    app.sair()
+                self.assertEqual(width, 250)
+                self.assertEqual(len(bars), 7)
+                for left, _, right, _ in bars:
+                    self.assertGreaterEqual(left, 0)
+                    self.assertLessEqual(right, width)
+
+
 class ClockTest(unittest.TestCase):
     def test_counts_elapsed_time_and_ignores_jumps_over_5_seconds(self):
         for mod in MODULES:
@@ -199,6 +224,31 @@ class SuggestionTest(unittest.TestCase):
                 for _ in range(10):
                     add_session(store, 50, 50)
                 self.assertIsNone(store.get_stats()["suggestion_mins"])
+
+    def test_suggestion_compares_with_the_current_setting(self):
+        for mod in MODULES:
+            with self.subTest(mod.__name__):
+                store = mod.SessionStore(os.path.join(_tmp.name, mod.__name__, "sugestao_perto.db"))
+                for _ in range(4):
+                    add_session(store, 25, 25, 2.4)
+                self.assertIsNone(store.get_stats(25)["suggestion_mins"])
+                self.assertIsNone(store.get_stats(25)["suggestion_avg"])
+
+                store = mod.SessionStore(os.path.join(_tmp.name, mod.__name__, "sugestao_mix.db"))
+                for _ in range(6):
+                    add_session(store, 50, 60)
+                for _ in range(4):
+                    add_session(store, 25, 31)
+                stats = store.get_stats(25)
+                self.assertEqual(stats["suggestion_mins"], 30)
+                self.assertAlmostEqual(stats["suggestion_avg"], 31)
+
+                store = mod.SessionStore(os.path.join(_tmp.name, mod.__name__, "sugestao_troca.db"))
+                for _ in range(3):
+                    add_session(store, 50, 40)
+                self.assertEqual(store.get_stats(50)["suggestion_mins"], 40)
+                self.assertIsNone(store.get_stats(40)["suggestion_mins"])
+                self.assertIsNone(store.get_stats(40)["suggestion_avg"])
 
 
 class ConfigFileTest(unittest.TestCase):
